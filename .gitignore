@@ -1,0 +1,48 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Pytest
+.pytest_cache/
+
+# Model cache (large binary files)
+.model_cache/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# MCP / Playwright
+.playwright-mcp/
+
+# Claude / Gemini agent data
+.claude/
+.gemini/
+
+# Temporary fix scripts
+fix.py
+fix_css.py
+
+# Fixture PDFs (test data)
+*_fixture*.pdf
