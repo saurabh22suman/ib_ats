@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from src.text_utils import alpha_ratio as _alpha_ratio
+
 
 # ── Thresholds ───────────────────────────────────────────────────────
 
@@ -79,8 +81,7 @@ def _check_word_count(words: list[str]) -> QualityCheck:
 def _check_alpha_ratio(text: str) -> QualityCheck:
     if not text:
         return QualityCheck(name="alpha_ratio", passed=False, detail="empty text")
-    alpha_space = sum(1 for c in text if c.isalpha() or c.isspace())
-    ratio = alpha_space / len(text)
+    ratio = _alpha_ratio(text)
     passed = ratio >= _MIN_ALPHA_RATIO
     return QualityCheck(
         name="alpha_ratio",
@@ -138,8 +139,7 @@ def validate_extraction(text: str, filename: str = "") -> ExtractionQuality:
     words = text.lower().split()
     char_count = len(text)
     word_count = len(words)
-    alpha_count = sum(1 for c in text if c.isalpha() or c.isspace())
-    alpha_ratio = alpha_count / max(char_count, 1)
+    ar = _alpha_ratio(text)
 
     checks = [
         _check_length(text),
@@ -179,7 +179,7 @@ def validate_extraction(text: str, filename: str = "") -> ExtractionQuality:
         filename=filename,
         char_count=char_count,
         word_count=word_count,
-        alpha_ratio=round(alpha_ratio, 3),
+        alpha_ratio=round(ar, 3),
         quality_score=quality_score,
         confidence=confidence,
         checks=checks,

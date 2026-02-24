@@ -86,29 +86,6 @@ def extract_keywords(text: str, max_keywords: int = 40) -> list[str]:
     sorted_kw = sorted(freq, key=lambda k: freq[k], reverse=True)
     return sorted_kw[:max_keywords]
 
-
-# ── bigram / phrase extraction ────────────────────────────────────────
-
-
-def extract_phrases(text: str, max_phrases: int = 15) -> list[str]:
-    """Extract meaningful bigram phrases from *text*.
-
-    Only keeps bigrams where both tokens are non-stop-word.
-    De-duplicated, frequency-ordered, capped at *max_phrases*.
-    """
-    tokens = _tokenize(text)
-    if len(tokens) < 2:
-        return []
-
-    freq: dict[str, int] = {}
-    for a, b in zip(tokens, tokens[1:]):
-        phrase = f"{a} {b}"
-        freq[phrase] = freq.get(phrase, 0) + 1
-
-    sorted_phrases = sorted(freq, key=lambda k: freq[k], reverse=True)
-    return sorted_phrases[:max_phrases]
-
-
 # ── matching ──────────────────────────────────────────────────────────
 
 

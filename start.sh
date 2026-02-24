@@ -7,7 +7,22 @@ REQ_FILE="$PROJECT_DIR/requirements.txt"
 APP_FILE="$PROJECT_DIR/app.py"
 MODEL_CACHE_DIR="$PROJECT_DIR/.model_cache"
 MODEL_NAME="all-MiniLM-L6-v2"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+# ── Detect OS ───────────────────────────────────────────────────────
+IS_WINDOWS=false
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=true ;;
+esac
+
+# ── Resolve Python binary ───────────────────────────────────────────
+if [ -z "${PYTHON_BIN:-}" ]; then
+  if $IS_WINDOWS; then
+    # Git Bash on Windows: prefer 'python' (py launcher) over 'python3'
+    PYTHON_BIN="python"
+  else
+    PYTHON_BIN="python3"
+  fi
+fi
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   echo "Error: $PYTHON_BIN is required but not found in PATH." >&2
@@ -24,24 +39,48 @@ if [ ! -f "$APP_FILE" ]; then
   exit 1
 fi
 
+# ── Create virtual environment if needed ────────────────────────────
 if [ ! -d "$VENV_DIR" ]; then
+  echo "Creating virtual environment..."
   "$PYTHON_BIN" -m venv "$VENV_DIR"
 fi
 
-# shellcheck disable=SC1091
-source "$VENV_DIR/bin/activate"
+# ── Activate venv (cross-platform) ─────────────────────────────────
+if $IS_WINDOWS; then
+  # Git Bash / MSYS / MINGW uses Scripts/ not bin/
+  # shellcheck disable=SC1091
+  source "$VENV_DIR/Scripts/activate"
+else
+  # shellcheck disable=SC1091
+  source "$VENV_DIR/bin/activate"
+fi
 
-python -m pip install --upgrade pip
-python -m pip install -r "$REQ_FILE"
+python -m pip install --upgrade pip --quiet
+python -m pip install -r "$REQ_FILE" --quiet
 
+# ── Environment variables ──────────────────────────────────────────
 mkdir -p "$MODEL_CACHE_DIR"
 export PROJECT_DIR MODEL_CACHE_DIR MODEL_NAME
 export IB_ATS_MODEL_CACHE_DIR="$MODEL_CACHE_DIR"
 export HF_HOME="$MODEL_CACHE_DIR"
 export SENTENCE_TRANSFORMERS_HOME="$MODEL_CACHE_DIR"
 
+# Fix Windows DLL conflicts (PyMuPDF + numpy/torch share OpenMP)
+export KMP_DUPLICATE_LIB_OK=TRUE
+
+# ── Download model if not cached ───────────────────────────────────
 python - <<'PY'
 import os
+
+# On Windows, pre-import fitz BEFORE torch/numpy to avoid DLL conflicts
+import sys
+if sys.platform == "win32":
+    os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    try:
+        import fitz  # noqa: F401  — force early DLL load
+    except ImportError:
+        pass
+
 from sentence_transformers import SentenceTransformer
 
 model_name = os.environ["MODEL_NAME"]
@@ -61,4 +100,8 @@ PY
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
-exec python -m streamlit run "$APP_FILE" --server.address localhost --server.port 8501
+echo ""
+echo "Starting ATS Scanner on http://localhost:8501"
+echo ""
+
+python -m streamlit run "$APP_FILE" --server.address localhost --server.port 8501

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+
 from typing import Protocol
 
 import numpy as np
@@ -22,7 +22,7 @@ def _clamp_01(value: float) -> float:
 
 def _safe_ratio(numerator: float, denominator: float) -> float:
     if denominator == 0:
-        return 1.0
+        return 0.0 if numerator == 0 else 1.0
     return numerator / denominator
 
 
@@ -195,26 +195,4 @@ def score_resumes(jd_text: str, resumes: list[ResumeText], model: EncoderLike) -
     if not jd_text.strip():
         raise ValueError("Job description text must be non-empty")
 
-    scored_rows = [_score_single_resume(jd_text, resume, model) for resume in resumes]
-
-    valid = [row for row in scored_rows if not row.error]
-    valid_sorted = sorted(valid, key=lambda row: row.ats_score, reverse=True)
-
-    rank_by_filename = {row.filename: idx + 1 for idx, row in enumerate(valid_sorted)}
-
-    ranked_rows: list[ResumeScore] = []
-    for row in scored_rows:
-        if row.error:
-            ranked_rows.append(row)
-        else:
-            ranked_rows.append(replace(row, rank=rank_by_filename[row.filename]))
-
-    ranked_rows.sort(
-        key=lambda row: (
-            row.error is not None,
-            row.rank if row.rank is not None else float("inf"),
-            row.filename.lower(),
-        )
-    )
-
-    return ranked_rows
+    return [_score_single_resume(jd_text, resume, model) for resume in resumes]

@@ -150,20 +150,35 @@ def extract_skills(text: str, filename: str = "") -> SkillReport:
     )
 
 
+@dataclass(slots=True)
+class SkillComparison:
+    """Result of comparing JD skills against resume skills."""
+
+    filename: str
+    jd_skills: list[str]
+    resume_skills: list[str]
+    matched: list[str]
+    missing: list[str]
+    extra: list[str]
+    match_count: int
+    miss_count: int
+
+    def get(self, key: str, default=None):
+        """Dict-like access for backward compatibility."""
+        return getattr(self, key, default)
+
+    def __getitem__(self, key: str):
+        return getattr(self, key)
+
+
 def compare_skills(
     jd_text: str,
     resume_text: str,
     filename: str = "",
-) -> dict[str, list[str] | int]:
+) -> SkillComparison:
     """Compare JD-required skills against resume skills.
 
-    Returns a dict with keys:
-      - ``jd_skills``: skills found in JD
-      - ``resume_skills``: skills found in resume
-      - ``matched``: skills present in both
-      - ``missing``: skills in JD but not in resume
-      - ``extra``: skills in resume but not in JD
-      - ``match_count`` / ``miss_count``
+    Returns a ``SkillComparison`` with matched/missing/extra skill lists.
     """
     jd_report = extract_skills(jd_text, filename="jd")
     resume_report = extract_skills(resume_text, filename=filename)
@@ -175,12 +190,13 @@ def compare_skills(
     missing = sorted(jd_set - resume_set)
     extra = sorted(resume_set - jd_set)
 
-    return {
-        "jd_skills": sorted(jd_set),
-        "resume_skills": sorted(resume_set),
-        "matched": matched,
-        "missing": missing,
-        "extra": extra,
-        "match_count": len(matched),
-        "miss_count": len(missing),
-    }
+    return SkillComparison(
+        filename=filename,
+        jd_skills=sorted(jd_set),
+        resume_skills=sorted(resume_set),
+        matched=matched,
+        missing=missing,
+        extra=extra,
+        match_count=len(matched),
+        miss_count=len(missing),
+    )

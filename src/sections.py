@@ -107,13 +107,6 @@ def _classify_line(line: str) -> str | None:
 
     return None
 
-
-def _is_heading_line(line: str) -> bool:
-    """Quick heuristic: treat short, title-cased or ALL-CAPS lines as
-    potential headings when they match known patterns."""
-    return _classify_line(line) is not None
-
-
 # ── public API ───────────────────────────────────────────────────────
 
 

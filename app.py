@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 import html
+import logging
 import math
 import os
 import re
-import time
+import sys
 from pathlib import Path
 from typing import Any
+
+# Fix Windows DLL conflict: PyMuPDF (fitz) and numpy/torch share OpenMP DLLs.
+# Import fitz FIRST and set KMP_DUPLICATE_LIB_OK to prevent WinError 1114.
+if sys.platform == "win32":
+    os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    try:
+        import fitz  # noqa: F401, E402
+    except ImportError:
+        pass
+
+logger = logging.getLogger(__name__)
 
 import pandas as pd
 import streamlit as st
@@ -21,8 +33,13 @@ from src.models import ResumeScore, ResumeText
 from src.parser import extract_text
 from src.scoring import calculate_structured_ats_score, score_resumes
 from src.sections import parse_resume_sections, ParsedResume
-from src.skills import compare_skills
+from src.skills import compare_skills, SkillComparison
 from src.validator import validate_extraction, ExtractionQuality
+
+# ── Layout & threshold constants ─────────────────────────────────────
+_RESULTS_COL_RATIOS = [0.5, 2.5, 1.2, 2, 1]
+_SCORE_THRESHOLD_HIGH = 80
+_SCORE_THRESHOLD_MID = 60
 
 _FAVICON_PATH = Path(__file__).resolve().parent / "static" / "favicon.svg"
 _HOW_IT_WORKS_QUERY_VALUE = "1"
@@ -45,16 +62,16 @@ def load_embedding_model() -> Any:
         raise RuntimeError("sentence-transformers is not available")
     return SentenceTransformer("all-MiniLM-L6-v2", cache_folder=cache_dir, local_files_only=True)
 
-def run_screening_pipeline(jd_text: str, resume_uploads: list[Any], model: Any) -> pd.DataFrame:
+def run_screening_pipeline(
+    jd_text: str, extracted_texts: dict[str, str], model: Any,
+) -> pd.DataFrame:
+    """Score resumes using pre-extracted text to avoid re-parsing."""
     resumes: list[ResumeText] = []
-    for upload in resume_uploads:
-        filename = getattr(upload, "name", "unknown")
-        try:
-            raw_bytes = upload.getvalue()
-            extracted_text = extract_text(raw_bytes, filename)
-            resumes.append(ResumeText(filename=filename, text=extracted_text, error=None))
-        except Exception as exc:
-            resumes.append(ResumeText(filename=filename, text="", error=str(exc)))
+    for filename, text in extracted_texts.items():
+        if text:
+            resumes.append(ResumeText(filename=filename, text=text, error=None))
+        else:
+            resumes.append(ResumeText(filename=filename, text="", error="Empty text"))
     scored: list[ResumeScore] = score_resumes(jd_text, resumes, model)
     return pd.DataFrame([row.to_dict() for row in scored])
 
@@ -80,21 +97,14 @@ def _extract_experience_years(text: str) -> float:
 
 def _build_structured_scores(
     jd_text: str,
-    resume_uploads: list[Any],
+    extracted_texts: dict[str, str],
     results_df: pd.DataFrame,
     keyword_reports: list[KeywordReport],
-    skill_comparisons: list[dict],
+    skill_comparisons: list[SkillComparison],
 ) -> dict[str, dict[str, float | int]]:
-    filename_to_text: dict[str, str] = {}
-    for upload in resume_uploads:
-        filename = getattr(upload, "name", "unknown")
-        try:
-            filename_to_text[filename] = extract_text(upload.getvalue(), filename)
-        except Exception:
-            continue
 
     kw_by_filename = {report.filename: report for report in keyword_reports}
-    sk_by_filename = {comp["filename"]: comp for comp in skill_comparisons}
+    sk_by_filename = {comp.filename: comp for comp in skill_comparisons}
 
     jd_skill_comp = compare_skills(jd_text, jd_text, filename="jd")
     total_critical_skills = len(jd_skill_comp.get("jd_skills", []))
@@ -109,7 +119,7 @@ def _build_structured_scores(
 
         kw = kw_by_filename.get(filename)
         sk = sk_by_filename.get(filename, {})
-        resume_text = filename_to_text.get(filename, "")
+        resume_text = extracted_texts.get(filename, "")
 
         total_required_skills = int(sk.get("match_count", 0) + sk.get("miss_count", 0))
         matched_skills = int(sk.get("match_count", 0))
@@ -155,22 +165,20 @@ def _apply_structured_scores_to_results(
     return updated
 
 def _collect_detailed_analysis(
-    jd_text: str, resume_uploads: list[Any], model: Any,
-) -> tuple[list[KeywordReport], list[ParsedResume], list[dict], list[ExtractionQuality]]:
+    jd_text: str, extracted_texts: dict[str, str], model: Any,
+) -> tuple[list[KeywordReport], list[ParsedResume], list[SkillComparison], list[ExtractionQuality]]:
+    """Run keyword, section, skill, and quality analysis on pre-extracted texts."""
     keyword_reports: list[KeywordReport] = []
     parsed_resumes: list[ParsedResume] = []
-    skill_comparisons: list[dict] = []
+    skill_comparisons: list[SkillComparison] = []
     quality_reports: list[ExtractionQuality] = []
-    for upload in resume_uploads:
-        filename = getattr(upload, "name", "unknown")
-        try:
-            text = extract_text(upload.getvalue(), filename)
-        except Exception:
+    for filename, text in extracted_texts.items():
+        if not text:
             continue
         quality_reports.append(validate_extraction(text, filename=filename))
         keyword_reports.append(build_keyword_report(jd_text, filename, text, model=model))
         parsed_resumes.append(parse_resume_sections(text, filename=filename))
-        skill_comparisons.append({"filename": filename, **compare_skills(jd_text, text, filename=filename)})
+        skill_comparisons.append(compare_skills(jd_text, text, filename=filename))
     return keyword_reports, parsed_resumes, skill_comparisons, quality_reports
 
 _SUPPORTED_EXTENSIONS = (".pdf", ".docx")
@@ -179,8 +187,8 @@ def _is_supported_file(filename: str) -> bool:
     return any(filename.lower().endswith(ext) for ext in _SUPPORTED_EXTENSIONS)
 
 def _sc(score: float, for_gradient: bool = False) -> str:
-    if score >= 80: return "linear-gradient(135deg, #10B981 0%, #047857 100%)" if for_gradient else "#10B981"
-    if score >= 60: return "linear-gradient(135deg, #F59E0B 0%, #B45309 100%)" if for_gradient else "#F59E0B"
+    if score >= _SCORE_THRESHOLD_HIGH: return "linear-gradient(135deg, #10B981 0%, #047857 100%)" if for_gradient else "#10B981"
+    if score >= _SCORE_THRESHOLD_MID: return "linear-gradient(135deg, #F59E0B 0%, #B45309 100%)" if for_gradient else "#F59E0B"
     return "linear-gradient(135deg, #EF4444 0%, #991B1B 100%)" if for_gradient else "#EF4444"
 
 def _ring(score: float, sz: int = 160) -> str:
@@ -498,37 +506,9 @@ div.stButton > button[kind="primary"]:disabled {
     margin-top: 0 !important;
     margin-bottom: 1rem !important;
 }
-.result-header {
-    display: grid;
-    grid-template-columns: 0.6fr 2.4fr 1.2fr 1.6fr 1.8fr 1.8fr 1fr;
-    padding: 1rem 1.5rem;
-    font-weight: 800;
-    text-transform: uppercase;
-    color: #6B7280;
-    font-size: 0.85rem;
-    letter-spacing: 0.5px;
-    border-bottom: 2px solid #E5E7EB;
-    margin-bottom: 0.5rem;
-}
-.result-row {
-    display: grid;
-    grid-template-columns: 0.6fr 2.4fr 1.2fr 1.6fr 1.8fr 1.8fr 1fr;
-    padding: 1.2rem 1.5rem;
-    align-items: center;
-    border-radius: 12px;
-    transition: background 0.2s ease, transform 0.2s ease;
-    border-bottom: 1px solid #F3F4F6;
-}
-.result-row:hover {
-    background: #f8fafc;
-    transform: scale(1.005);
-}
-
 /* Row elements */
 .res-rank { font-weight: 800; color: #9CA3AF; font-size: 1.1rem; }
 .res-name { font-weight: 700; color: #0e1a2b; font-size: 1.05rem; }
-.res-strength { font-size: 0.85rem; color: #059669; font-weight: 500;}
-.res-weakness { font-size: 0.85rem; color: #DC2626; font-weight: 500;}
 
 /* Candidate Detail Modal */
 div[data-testid="stModal"] > div:first-child[data-testid="stModalOverlay"] {
@@ -894,7 +874,6 @@ def main() -> None:
 
     if run_clicked:
         st.session_state["_is_analyzing"] = True
-        st.session_state["_analysis_started_at"] = time.time()
 
         jd_text = jd_text_input
         if jd_mode != "Paste Content":
@@ -913,28 +892,33 @@ def main() -> None:
                 st.error(f"Unable to read JD: {exc}")
                 return
 
-        elapsed = time.time() - st.session_state.get("_analysis_started_at", time.time())
-        st.session_state["_show_progress_hint"] = elapsed >= 2
         cta_slot.markdown(_loading_cta_html(), unsafe_allow_html=True)
-        if st.session_state.get("_show_progress_hint", False):
-            progress_hint_slot.markdown(_submit_progress_hint_html(), unsafe_allow_html=True)
-        else:
-            progress_hint_slot.empty()
+        progress_hint_slot.markdown(_submit_progress_hint_html(), unsafe_allow_html=True)
 
         try:
             with st.spinner("Initializing models..."):
                 model = load_embedding_model()
+            # Extract text ONCE for all resumes — avoids triple PDF parsing
+            extracted_texts: dict[str, str] = {}
+            for upload in resume_uploads:
+                fname = getattr(upload, "name", "unknown")
+                try:
+                    extracted_texts[fname] = extract_text(upload.getvalue(), fname)
+                except Exception as exc:
+                    logger.warning("Failed to extract text from %s: %s", fname, exc)
+                    extracted_texts[fname] = ""
             with st.spinner("Executing intelligence pipeline..."):
-                results_df = run_screening_pipeline(jd_text, resume_uploads, model)
-                kw_reports, parsed_resumes, skill_comps, quality_reports = _collect_detailed_analysis(jd_text, resume_uploads, model)
+                results_df = run_screening_pipeline(jd_text, extracted_texts, model)
+                kw_reports, parsed_resumes, skill_comps, quality_reports = _collect_detailed_analysis(jd_text, extracted_texts, model)
         except Exception as exc:
             st.session_state["_is_analyzing"] = False
             st.error(f"Execution failed: {exc}")
+            logger.exception("Pipeline execution failed")
             return
 
         structured_score_map = _build_structured_scores(
             jd_text=jd_text,
-            resume_uploads=resume_uploads,
+            extracted_texts=extracted_texts,
             results_df=results_df,
             keyword_reports=kw_reports,
             skill_comparisons=skill_comps,
@@ -943,7 +927,7 @@ def main() -> None:
 
         st.session_state["results_df"] = results_df
         st.session_state["kw_map"] = {r.filename: r for r in kw_reports}
-        st.session_state["sk_map"] = {c["filename"]: c for c in skill_comps}
+        st.session_state["sk_map"] = {c.filename: c for c in skill_comps}
         st.session_state["qu_map"] = {q.filename: q for q in quality_reports}
         st.session_state["structured_score_map"] = structured_score_map
         st.session_state["name_map"] = {
@@ -951,7 +935,6 @@ def main() -> None:
             for pr in parsed_resumes
         }
         st.session_state["_is_analyzing"] = False
-        st.session_state["_show_progress_hint"] = False
         st.rerun()
 
     if "results_df" not in st.session_state:
@@ -973,7 +956,7 @@ def main() -> None:
         name_map = st.session_state.get("name_map", {})
 
         # Table Header — using st.columns for perfect alignment with data rows
-        hdr_cols = st.columns([0.5, 2.5, 1.2, 2, 1])
+        hdr_cols = st.columns(_RESULTS_COL_RATIOS)
         hdr_labels = ["Rank", "Candidate", "ATS Score", "Match Confidence", "Actions"]
         for col, lbl in zip(hdr_cols, hdr_labels):
             col.markdown(f"<div style='font-weight:800;text-transform:uppercase;color:#6B7280;font-size:0.85rem;letter-spacing:0.5px;padding-bottom:0.5rem;border-bottom:2px solid #E5E7EB'>{lbl}</div>", unsafe_allow_html=True)
@@ -990,7 +973,7 @@ def main() -> None:
             kw = kw_map.get(fname)
             match_pct = kw.match_pct if kw else 0
 
-            cols = st.columns([0.5, 2.5, 1.2, 2, 1])
+            cols = st.columns(_RESULTS_COL_RATIOS)
             cols[0].markdown(f"<div class='res-rank'>#{int(row['rank']) if pd.notna(row['rank']) else '—'}</div>", unsafe_allow_html=True)
             cols[1].markdown(_candidate_name_html(display_name), unsafe_allow_html=True)
             cols[2].markdown(_badge(score), unsafe_allow_html=True)

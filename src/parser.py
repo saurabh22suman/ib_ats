@@ -19,6 +19,8 @@ import io
 import re
 from enum import Enum, auto
 
+from src.text_utils import alpha_ratio as _alpha_ratio
+
 
 # ── Optional imports (graceful fallback) ─────────────────────────────
 
@@ -138,9 +140,7 @@ def _is_good_extraction(text: str) -> bool:
     cleaned = normalize_text(text)
     if len(cleaned) < _MIN_TEXT_LENGTH:
         return False
-    # Check that it isn't just garbage characters
-    alpha_ratio = sum(c.isalpha() or c.isspace() for c in cleaned) / max(len(cleaned), 1)
-    return alpha_ratio > 0.5
+    return _alpha_ratio(cleaned) > 0.5
 
 
 def extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
